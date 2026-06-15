@@ -1,6 +1,6 @@
 {
   "name": "promptgit",
-  "displayName": "PromptGit Core",
+  "displayName": "PromptGit",
   "description": "Локальное версионирование и контроль изменений ваших LLM-промтов в скрытой папке проекта по аналогии с Git",
   "version": "1.0.0",
   "engines": {
