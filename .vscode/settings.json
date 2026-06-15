@@ -1,0 +1,10 @@
+{
+  "git.ignoredRepositories": [
+    "test-workspace"
+  ],
+  "git.autoRepositoryDetection": "subfolders",
+  "files.exclude": {
+    "**/.prompts": true,
+    "dist": true
+  }
+}

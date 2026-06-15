@@ -1,0 +1,4 @@
+/node_modules/
+/dist/
+/test-workspace/.prompts/
+/.vscode-test/

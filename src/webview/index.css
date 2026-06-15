@@ -1,0 +1,23 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);
+  font-size: var(--vscode-font-size, 13px);
+  color: var(--vscode-foreground, #cccccc);
+  padding: 0;
+  margin: 0;
+}
+
+/* Стилизация скроллбара под тему VS Code */
+::-webkit-scrollbar {
+  width: 10px;
+}
+::-webkit-scrollbar-track {
+  background: var(--vscode-scrollbarSlider-background, rgba(0,0,0,0.1));
+}
+::-webkit-scrollbar-thumb {
+  background: var(--vscode-scrollbarSlider-activeBackground, rgba(100,100,100,0.4));
+  border-radius: 4px;
+}
