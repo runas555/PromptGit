@@ -3,199 +3,345 @@ const path = require('path');
 const { execSync } = require('child_process');
 
 function log(msg) {
-  console.log(`[PromptGit Patch] ${msg}`);
+  console.log(`[PromptGit Patch V2] ${msg}`);
 }
 
 try {
-  log('Запуск исправления путей и ресурсов...');
+  log('Обновление логики коммитов и упрощение интерфейса...');
 
-  // 1. Обновление провайдера SidebarProvider.ts с корректным регулярным выражением
-  const sidebarProviderPath = path.join(__dirname, 'src', 'providers', 'SidebarProvider.ts');
-  
-  const updatedSidebarProvider = `import * as vscode from 'vscode';
+  // 1. Обновление CoreVCS.ts — авто-коммит всех измененных файлов
+  const coreVcsPath = path.join(__dirname, 'src', 'vcs', 'CoreVCS.ts');
+  const updatedCoreVcs = `import * as fs from 'fs/promises';
 import * as path from 'path';
-import * as fs from 'fs';
-import { CoreVCS } from '../vcs/CoreVCS';
+import * as crypto from 'crypto';
+import * as vscode from 'vscode';
 
-export class SidebarProvider implements vscode.WebviewViewProvider {
-  public static readonly viewType = 'promptgit.sidebar';
-  private _view?: vscode.WebviewView;
-  private vcs?: CoreVCS;
+export interface PromptCommit {
+  id: string;
+  timestamp: number;
+  message: string;
+  files: { [relativeFilePath: string]: string }; // path -> object hash
+}
 
-  constructor(private readonly _extensionUri: vscode.Uri) {
-    if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
-      this.vcs = new CoreVCS(vscode.workspace.workspaceFolders[0].uri.fsPath);
-    }
+export interface PromptIndex {
+  staged: string[];
+  tracked: string[];
+}
+
+export class CoreVCS {
+  private workspaceRoot: string;
+  private promptsDir: string;
+  private objectsDir: string;
+  private indexPath: string;
+  private historyPath: string;
+
+  constructor(workspaceRoot: string) {
+    this.workspaceRoot = this.normalizePath(workspaceRoot);
+    this.promptsDir = path.join(this.workspaceRoot, '.prompts');
+    this.objectsDir = path.join(this.promptsDir, 'objects');
+    this.indexPath = path.join(this.promptsDir, 'index.json');
+    this.historyPath = path.join(this.promptsDir, 'history.json');
   }
 
-  public resolveWebviewView(
-    webviewView: vscode.WebviewView,
-    context: vscode.WebviewViewResolveContext,
-    _token: vscode.CancellationToken
-  ) {
-    this._view = webviewView;
+  private normalizePath(filePath: string): string {
+    return filePath.replace(/\\\\/g, '/');
+  }
 
-    webviewView.webview.options = {
-      enableScripts: true,
-      localResourceRoots: [this._extensionUri]
-    };
+  public async init(): Promise<void> {
+    try {
+      await fs.mkdir(this.promptsDir, { recursive: true });
+      await fs.mkdir(this.objectsDir, { recursive: true });
 
-    webviewView.webview.html = this._getHtmlForWebview(webviewView.webview);
-
-    webviewView.webview.onDidReceiveMessage(async (data) => {
-      if (!this.vcs) {
-        vscode.window.showErrorMessage('Рабочая область не открыта.');
-        return;
+      try {
+        await fs.access(this.indexPath);
+      } catch {
+        const defaultIndex: PromptIndex = { staged: [], tracked: [] };
+        await fs.writeFile(this.indexPath, JSON.stringify(defaultIndex, null, 2), 'utf8');
       }
 
       try {
-        switch (data.type) {
-          case 'getStatus': {
-            const status = await this.vcs.getStatus();
-            webviewView.webview.postMessage({ type: 'statusUpdate', data: status });
-            break;
-          }
-          case 'stageFile': {
-            await this.vcs.stageFile(data.path);
-            const status = await this.vcs.getStatus();
-            webviewView.webview.postMessage({ type: 'statusUpdate', data: status });
-            break;
-          }
-          case 'unstageFile': {
-            await this.vcs.unstageFile(data.path);
-            const status = await this.vcs.getStatus();
-            webviewView.webview.postMessage({ type: 'statusUpdate', data: status });
-            break;
-          }
-          case 'commit': {
-            await this.vcs.commit(data.message);
-            vscode.window.showInformationMessage('Коммит успешно создан.');
-            const status = await this.vcs.getStatus();
-            const history = await this.vcs.getHistory();
-            webviewView.webview.postMessage({ type: 'statusUpdate', data: status });
-            webviewView.webview.postMessage({ type: 'historyUpdate', data: history });
-            break;
-          }
-          case 'getHistory': {
-            const history = await this.vcs.getHistory();
-            webviewView.webview.postMessage({ type: 'historyUpdate', data: history });
-            break;
-          }
-          case 'checkoutFile': {
-            await this.vcs.checkoutFile(data.commitId, data.path);
-            vscode.window.showInformationMessage(\`Файл \${data.path} откачен.\`);
-            const status = await this.vcs.getStatus();
-            webviewView.webview.postMessage({ type: 'statusUpdate', data: status });
-            break;
-          }
-          case 'viewDiff': {
-            await this.openDiffWindow(data.path, data.commitId);
-            break;
-          }
-        }
-      } catch (err) {
-        vscode.window.showErrorMessage('Ошибка PromptGit: ' + String(err));
+        await fs.access(this.historyPath);
+      } catch {
+        await fs.writeFile(this.historyPath, JSON.stringify([], null, 2), 'utf8');
       }
-    });
-  }
-
-  public async refresh() {
-    if (this._view && this.vcs) {
-      const status = await this.vcs.getStatus();
-      const history = await this.vcs.getHistory();
-      this._view.webview.postMessage({ type: 'statusUpdate', data: status });
-      this._view.webview.postMessage({ type: 'historyUpdate', data: history });
+    } catch (err) {
+      vscode.window.showErrorMessage('Не удалось инициализировать репозиторий промтов: ' + String(err));
     }
   }
 
-  private async openDiffWindow(relPath: string, commitId?: string) {
-    if (!this.vcs || !vscode.workspace.workspaceFolders) return;
-    const rootPath = vscode.workspace.workspaceFolders[0].uri.fsPath;
-    const localFileUri = vscode.Uri.file(path.join(rootPath, relPath));
-
-    let title = \`Сравнение \${path.basename(relPath)}\`;
-    let originalUri: vscode.Uri;
-
-    if (commitId) {
-      const tempContent = await this.vcs.getFileContentFromCommit(commitId, relPath);
-      const tempUri = vscode.Uri.parse(\`promptgit-temp:\${commitId}/\${relPath}\`);
-      
-      this.registerTempDocProvider(tempUri.scheme, tempContent);
-      originalUri = tempUri;
-      title = \`\${path.basename(relPath)} (Коммит \${commitId.substring(7, 13)})\`;
-    } else {
-      const history = await this.vcs.getHistory();
-      if (history.length === 0) {
-        vscode.window.showInformationMessage('Нет коммитов для сравнения.');
-        return;
-      }
-      const lastCommit = history[history.length - 1];
-      const tempContent = await this.vcs.getFileContentFromCommit(lastCommit.id, relPath);
-      const tempUri = vscode.Uri.parse(\`promptgit-temp:last/\${relPath}\`);
-      
-      this.registerTempDocProvider(tempUri.scheme, tempContent);
-      originalUri = tempUri;
-      title = \`\${path.basename(relPath)} ↔ Последний коммит\`;
-    }
-
-    await vscode.commands.executeCommand('vscode.diff', originalUri, localFileUri, title);
+  public async getWorkspaceFiles(): Promise<string[]> {
+    const files = await vscode.workspace.findFiles('**/*.{prompt,md}', '**/node_modules/**');
+    return files.map(uri => this.normalizePath(path.relative(this.workspaceRoot, uri.fsPath)));
   }
 
-  private registerTempDocProvider(scheme: string, content: string) {
-    vscode.workspace.registerTextDocumentContentProvider(scheme, {
-      provideTextDocumentContent(): string {
-        return content;
-      }
-    });
-  }
+  public async getStatus(): Promise<{
+    staged: string[];
+    modified: string[];
+    untracked: string[];
+  }> {
+    await this.init();
 
-  private _getHtmlForWebview(webview: vscode.Webview): string {
-    const distPath = path.join(this._extensionUri.fsPath, 'dist', 'webview');
-    const htmlPath = path.join(distPath, 'index.html');
+    const workspaceFiles = await this.getWorkspaceFiles();
+    const index: PromptIndex = JSON.parse(await fs.readFile(this.indexPath, 'utf8'));
+    const history: PromptCommit[] = JSON.parse(await fs.readFile(this.historyPath, 'utf8'));
     
-    let html = '';
-    try {
-      html = fs.readFileSync(htmlPath, 'utf8');
-    } catch {
-      return \`<html><body><h3>Ошибка сборки Webview. Запустите сборку заново.</h3></body></html>\`;
+    const lastCommit = history[history.length - 1];
+    
+    const staged = index.staged;
+    const modified: string[] = [];
+    const untracked: string[] = [];
+
+    for (const relPath of workspaceFiles) {
+      const fullPath = path.join(this.workspaceRoot, relPath);
+      
+      let fileContent = '';
+      try {
+        fileContent = await fs.readFile(fullPath, 'utf8');
+      } catch {
+        continue;
+      }
+
+      const fileHash = this.calculateHash(fileContent);
+
+      if (staged.includes(relPath)) {
+        continue;
+      }
+
+      if (!lastCommit || !lastCommit.files[relPath]) {
+        untracked.push(relPath);
+      } else {
+        const objectHash = lastCommit.files[relPath];
+        const objectPath = path.join(this.objectsDir, objectHash + '.txt');
+        
+        let originalContent = '';
+        try {
+          originalContent = await fs.readFile(objectPath, 'utf8');
+        } catch {
+          untracked.push(relPath);
+          continue;
+        }
+
+        const originalHash = this.calculateHash(originalContent);
+        if (fileHash !== originalHash) {
+          modified.push(relPath);
+        }
+      }
     }
 
-    const webviewRootUri = webview.asWebviewUri(vscode.Uri.file(distPath));
+    return { staged, modified, untracked };
+  }
 
-    // Регулярное выражение, корректно обрабатывающее как "./assets/...", так и "assets/...", "/assets/..."
-    const assetRegex = new RegExp('(href|src)="(?:\\\\.\\\\/|\\\\/)?assets\\\\/([^"]+)"', 'g');
+  public async stageFile(relPath: string): Promise<void> {
+    const index: PromptIndex = JSON.parse(await fs.readFile(this.indexPath, 'utf8'));
+    const normalized = this.normalizePath(relPath);
+    if (!index.staged.includes(normalized)) {
+      index.staged.push(normalized);
+      await fs.writeFile(this.indexPath, JSON.stringify(index, null, 2), 'utf8');
+    }
+  }
 
-    html = html.replace(assetRegex, (match, p1, p2) => {
-      return p1 + '="' + webviewRootUri.toString() + '/assets/' + p2 + '"';
-    });
+  public async unstageFile(relPath: string): Promise<void> {
+    const index: PromptIndex = JSON.parse(await fs.readFile(this.indexPath, 'utf8'));
+    const normalized = this.normalizePath(relPath);
+    index.staged = index.staged.filter(p => p !== normalized);
+    await fs.writeFile(this.indexPath, JSON.stringify(index, null, 2), 'utf8');
+  }
 
-    return html;
+  public async commit(message: string): Promise<void> {
+    const index: PromptIndex = JSON.parse(await fs.readFile(this.indexPath, 'utf8'));
+    const history: PromptCommit[] = JSON.parse(await fs.readFile(this.historyPath, 'utf8'));
+
+    const status = await this.getStatus();
+    // Собираем абсолютно все измененные, новые и подготовленные файлы для автоматического коммита
+    const allChanges = Array.from(new Set([...status.staged, ...status.modified, ...status.untracked]));
+
+    if (allChanges.length === 0) {
+      throw new Error('Нет измененных файлов для коммита.');
+    }
+
+    const lastCommit = history[history.length - 1];
+    const newCommitFiles: { [key: string]: string } = lastCommit ? { ...lastCommit.files } : {};
+
+    for (const relPath of allChanges) {
+      const fullPath = path.join(this.workspaceRoot, relPath);
+      let content = '';
+      try {
+        content = await fs.readFile(fullPath, 'utf8');
+      } catch (err) {
+        throw new Error('Не удалось прочитать файл ' + relPath);
+      }
+
+      const hash = this.calculateHash(content);
+      const objectPath = path.join(this.objectsDir, hash + '.txt');
+      await fs.writeFile(objectPath, content, 'utf8');
+      
+      newCommitFiles[relPath] = hash;
+    }
+
+    const newCommit: PromptCommit = {
+      id: 'commit_' + Date.now(),
+      timestamp: Date.now(),
+      message,
+      files: newCommitFiles
+    };
+
+    history.push(newCommit);
+    await fs.writeFile(this.historyPath, JSON.stringify(history, null, 2), 'utf8');
+
+    // Очищаем индекс
+    index.staged = [];
+    await fs.writeFile(this.indexPath, JSON.stringify(index, null, 2), 'utf8');
+  }
+
+  public async getHistory(): Promise<PromptCommit[]> {
+    await this.init();
+    try {
+      const content = await fs.readFile(this.historyPath, 'utf8');
+      return JSON.parse(content);
+    } catch {
+      return [];
+    }
+  }
+
+  public async getFileContentFromCommit(commitId: string, relPath: string): Promise<string> {
+    const history: PromptCommit[] = JSON.parse(await fs.readFile(this.historyPath, 'utf8'));
+    const commit = history.find(c => c.id === commitId);
+    if (!commit) {
+      throw new Error('Коммит не найден');
+    }
+
+    const hash = commit.files[relPath];
+    if (!hash) {
+      return '';
+    }
+
+    const objectPath = path.join(this.objectsDir, hash + '.txt');
+    try {
+      return await fs.readFile(objectPath, 'utf8');
+    } catch {
+      return '';
+    }
+  }
+
+  public async checkoutFile(commitId: string, relPath: string): Promise<void> {
+    const content = await this.getFileContentFromCommit(commitId, relPath);
+    const fullPath = path.join(this.workspaceRoot, relPath);
+    await fs.mkdir(path.dirname(fullPath), { recursive: true });
+    await fs.writeFile(fullPath, content, 'utf8');
+  }
+
+  private calculateHash(content: string): string {
+    return crypto.createHash('sha1').update(content, 'utf8').digest('hex').substring(0, 12);
   }
 }`;
+  fs.writeFileSync(coreVcsPath, updatedCoreVcs, 'utf8');
+  log('CoreVCS.ts обновлен.');
 
-  fs.writeFileSync(sidebarProviderPath, updatedSidebarProvider, 'utf8');
-  log('Файл SidebarProvider.ts успешно обновлен.');
+  // 2. Обновление UI-компонента StageTab.tsx — единый список изменений с автоактивацией кнопки коммита
+  const stageTabPath = path.join(__dirname, 'src', 'webview', 'components', 'StageTab.tsx');
+  const updatedStageTab = `import React, { useState } from 'react';
+import { vscode } from '../vscode';
+import { VCSStatus } from './Dashboard';
 
-  // 2. Проверка и принудительное создание директории media для иконки
-  const mediaDir = path.join(__dirname, 'media');
-  if (!fs.existsSync(mediaDir)) {
-    fs.mkdirSync(mediaDir);
-    log('Создана папка media.');
-  }
+interface StageTabProps {
+  status: VCSStatus;
+}
 
-  const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
-  <rect width="100" height="100" rx="20" fill="#1e1e2e"/>
-  <path d="M50 20 L25 45 H40 V80 H60 V45 H75 Z" fill="#cdd6f4"/>
-  <circle cx="50" cy="50" r="10" fill="#f5c2e7"/>
-</svg>`;
-  fs.writeFileSync(path.join(mediaDir, 'icon.svg'), iconSvg, 'utf8');
-  log('Иконка icon.svg успешно создана в папке media.');
+export function StageTab({ status }: StageTabProps) {
+  const [commitMsg, setCommitMsg] = useState('');
 
-  // 3. Запуск пересборки проекта
-  log('Запуск пересборки проекта для применения изменений...');
+  // Объединяем все измененные, новые и подготовленные файлы в один список
+  const allChanges = [
+    ...status.modified.map(file => ({ path: file, status: 'modified', label: 'Изменен' })),
+    ...status.untracked.map(file => ({ path: file, status: 'untracked', label: 'Новый' })),
+    ...status.staged.map(file => ({ path: file, status: 'staged', label: 'Подготовлен' }))
+  ];
+
+  const handleCommit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commitMsg.trim()) return;
+    vscode.postMessage({ type: 'commit', message: commitMsg });
+    setCommitMsg('');
+  };
+
+  const handleViewDiff = (path: string) => {
+    vscode.postMessage({ type: 'viewDiff', path });
+  };
+
+  const hasChanges = allChanges.length > 0;
+
+  return (
+    <div className="flex flex-col space-y-4">
+      {/* Форма коммита */}
+      <form onSubmit={handleCommit} className="flex flex-col space-y-2 bg-gray-900 p-2.5 rounded border border-gray-800">
+        <textarea
+          value={commitMsg}
+          onChange={(e) => setCommitMsg(e.target.value)}
+          placeholder="Что изменилось в промтах?"
+          className="w-full bg-gray-950 border border-gray-700 rounded p-1.5 text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 resize-none h-16 text-xs"
+          required
+        />
+        <button
+          type="submit"
+          disabled={!hasChanges}
+          className="w-full py-1.5 bg-green-700 hover:bg-green-600 disabled:bg-gray-800 disabled:text-gray-500 text-white font-bold rounded transition-colors text-xs"
+        >
+          Зафиксировать изменения ({allChanges.length})
+        </button>
+      </form>
+
+      {/* Список обнаруженных измененных файлов */}
+      {!hasChanges ? (
+        <div className="text-center py-8 text-gray-500">
+          <p>Изменений не обнаружено.</p>
+          <p className="mt-1 text-[10px]">Отредактируйте файлы .prompt или .md в рабочей области.</p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <h4 className="text-[10px] font-bold tracking-wider text-gray-400 uppercase mb-1">
+            Обнаруженные изменения
+          </h4>
+          <div className="space-y-1">
+            {allChanges.map(file => (
+              <div key={file.path} className="flex items-center justify-between bg-gray-900 px-2 py-1.5 rounded border border-gray-850">
+                <div className="flex flex-col min-w-0 pr-2">
+                  <span className="truncate text-gray-200 font-mono text-xs" title={file.path}>
+                    {file.path.split('/').pop()}
+                  </span>
+                  <span className={\`text-[9px] font-semibold \${
+                    file.status === 'modified' ? 'text-blue-400' :
+                    file.status === 'untracked' ? 'text-yellow-500' : 'text-green-400'
+                  }\`}>
+                    {file.label}
+                  </span>
+                </div>
+                <button
+                  onClick={() => handleViewDiff(file.path)}
+                  className="p-1 text-gray-400 hover:text-white hover:bg-gray-800 rounded transition-colors shrink-0"
+                  title="Посмотреть изменения"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="12" y1="8" x2="12" y2="12"/>
+                    <line x1="12" y1="16" x2="12.01" y2="16"/>
+                  </svg>
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}`;
+  fs.writeFileSync(stageTabPath, updatedStageTab, 'utf8');
+  log('StageTab.tsx обновлен.');
+
+  // 3. Сборка проекта для применения изменений
+  log('Сборка обновленного приложения...');
   execSync('npm run build', { stdio: 'inherit' });
-  log('Проект успешно пересобран. Перезапустите отладку в VS Code (F5).');
+  log('Изменения успешно применены! Перезапустите отладку (клавиша F5).');
 
 } catch (err) {
-  console.error('[Patch Error] Не удалось применить исправления: ', err);
+  console.error('[Patch Error] Не удалось применить изменения: ', err);
 }
