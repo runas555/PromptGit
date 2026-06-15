@@ -37,28 +37,24 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       try {
         switch (data.type) {
           case 'getStatus': {
-            const status = await this.vcs.getStatus();
-            webviewView.webview.postMessage({ type: 'statusUpdate', data: status });
+            await this.updateStatusAndBadge();
             break;
           }
           case 'stageFile': {
             await this.vcs.stageFile(data.path);
-            const status = await this.vcs.getStatus();
-            webviewView.webview.postMessage({ type: 'statusUpdate', data: status });
+            await this.updateStatusAndBadge();
             break;
           }
           case 'unstageFile': {
             await this.vcs.unstageFile(data.path);
-            const status = await this.vcs.getStatus();
-            webviewView.webview.postMessage({ type: 'statusUpdate', data: status });
+            await this.updateStatusAndBadge();
             break;
           }
           case 'commit': {
             await this.vcs.commit(data.message);
-            vscode.window.showInformationMessage('Коммит успешно создан.');
-            const status = await this.vcs.getStatus();
+            vscode.window.showInformationMessage('Коммит создан успешно.');
+            await this.updateStatusAndBadge();
             const history = await this.vcs.getHistory();
-            webviewView.webview.postMessage({ type: 'statusUpdate', data: status });
             webviewView.webview.postMessage({ type: 'historyUpdate', data: history });
             break;
           }
@@ -69,9 +65,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           }
           case 'checkoutFile': {
             await this.vcs.checkoutFile(data.commitId, data.path);
-            vscode.window.showInformationMessage(`Файл ${data.path} откачен.`);
-            const status = await this.vcs.getStatus();
-            webviewView.webview.postMessage({ type: 'statusUpdate', data: status });
+            vscode.window.showInformationMessage(`Файл ${data.path} успешно откатан.`);
+            await this.updateStatusAndBadge();
             break;
           }
           case 'viewDiff': {
@@ -85,11 +80,26 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     });
   }
 
+  private async updateStatusAndBadge() {
+    if (!this._view || !this.vcs) return;
+    const status = await this.vcs.getStatus();
+    this._view.webview.postMessage({ type: 'statusUpdate', data: status });
+
+    // Рассчитываем общее число изменений для бейджа
+    const totalChanges = status.staged.length + status.modified.length + status.untracked.length;
+    
+    // Обновляем нативный бейдж на иконке боковой панели
+    if (totalChanges > 0) {
+      this._view.badge = { value: totalChanges, tooltip: `Изменено промтов: ${totalChanges}` };
+    } else {
+      this._view.badge = undefined;
+    }
+  }
+
   public async refresh() {
     if (this._view && this.vcs) {
-      const status = await this.vcs.getStatus();
+      await this.updateStatusAndBadge();
       const history = await this.vcs.getHistory();
-      this._view.webview.postMessage({ type: 'statusUpdate', data: status });
       this._view.webview.postMessage({ type: 'historyUpdate', data: history });
     }
   }
@@ -143,12 +153,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     try {
       html = fs.readFileSync(htmlPath, 'utf8');
     } catch {
-      return `<html><body><h3>Ошибка сборки Webview. Запустите сборку заново.</h3></body></html>`;
+      return `<html><body><h3>Ошибка сборки Webview.</h3></body></html>`;
     }
 
     const webviewRootUri = webview.asWebviewUri(vscode.Uri.file(distPath));
-
-    // Регулярное выражение, корректно обрабатывающее как "./assets/...", так и "assets/...", "/assets/..."
     const assetRegex = new RegExp('(href|src)="(?:\\.\\/|\\/)?assets\\/([^"]+)"', 'g');
 
     html = html.replace(assetRegex, (match, p1, p2) => {
